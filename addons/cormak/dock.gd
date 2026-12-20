@@ -11,6 +11,7 @@ var _client := Client.new()
 var _loop := Loopback.new()
 var _poll_timer := Timer.new()
 var _layout := VBoxContainer.new()
+var _balance := -1
 var _account: Label
 var _login: Button
 var _logout: Button
@@ -93,7 +94,7 @@ func _ready() -> void:
 	_logout = _button(session, "Sign out", _logout_pressed)
 	_refresh = _button(session, "Refresh", _refresh_panel)
 	_signup = _button(_layout, "Create Free Account", _begin_login)
-	_button(_layout, "Upgrade / Buy Credits", func(): OS.shell_open(Client.APP + "/billing"))
+	_button(_layout, "Upgrade / Buy Credits", _buy_credits)
 
 	_layout.add_child(HSeparator.new())
 	_mode.add_item("Text to 3D")
@@ -144,7 +145,7 @@ func _ready() -> void:
 	_layout.add_child(_scale)
 	_insert = _button(_layout, "Add to Scene", _add_to_scene)
 	_button(_layout, "Open in Cormak", func(): OS.shell_open(Client.APP + "/3d"))
-	_button(_layout, "Open Cormak.app", func(): OS.shell_open("https://cormak.app"))
+	_button(_layout, "Open Cormak", func(): OS.shell_open("https://cormak.app"))
 	_button(_layout, "3D Studio guide", func(): OS.shell_open("https://cormak.app/blog/create-3d-model-with-ai"))
 	_mode_changed(0)
 	_update()
@@ -270,6 +271,7 @@ func _logout_pressed() -> void:
 
 
 func _reset_panel() -> void:
+	_balance = -1
 	_poll_timer.stop()
 	_job.clear()
 	_job_recovery_id = ""
@@ -298,10 +300,12 @@ func _refresh_panel() -> void:
 
 
 func _load_panel() -> void:
+	_balance = -1
 	var account := await _client.call_tool("get_account")
 	if account.has("error"):
 		_error(account)
 		return
+	_balance = int(account.get("available_ai_credits", -1))
 	_account.text = "Cormak · %s plan · %d AI credits" % [
 		str(account.get("plan", "")).capitalize(), int(account.get("available_ai_credits", 0)),
 	]
@@ -335,7 +339,9 @@ func _fetch_quote() -> void:
 		for index in range(_quality.item_count):
 			if _quality.get_item_metadata(index) == tier:
 				_quality.select(index)
-	_cost.text = "Meshy 7.1 · up to %d AI credits per model" % int(_quote.maximum)
+	_cost.text = "Cormak 3D · up to %d AI credits per model" % int(_quote.maximum)
+	if _balance >= 0 and _balance < int(_quote.maximum):
+		_cost.text += "\nBalance: %d. You may need more credits. Use Upgrade / Buy Credits." % _balance
 	var spending: Dictionary = data.get("spending", {})
 	if not spending.get("starts_without_approval", false):
 		_cost.text += "\nBrowser approval is required."
@@ -367,6 +373,13 @@ func _choose_photo() -> void:
 	dialog.popup_centered_ratio(0.65)
 
 
+func _buy_credits() -> void:
+	if OS.shell_open(Client.APP + "/billing?utm_source=godot&utm_medium=plugin&utm_campaign=credits#ai-credits") == OK:
+		_status.text = "Choose a one-time AI credit pack in Billing. After payment, return here and click Refresh."
+	else:
+		_status.text = "Open app.cormak.app/billing and scroll to AI credit packs."
+
+
 func _confirm_generation() -> void:
 	if _generate.disabled:
 		return
@@ -395,6 +408,20 @@ func _confirm_generation() -> void:
 	add_child(dialog)
 	dialog.title = "Generate with Cormak"
 	dialog.dialog_text = "Create one GLB for up to %d AI credits? Failed builds are refunded by Cormak." % int(_quote.maximum)
+	if _balance >= 0 and _balance < int(_quote.maximum):
+		dialog.title = "Check your AI credits"
+		dialog.dialog_text = ("Balance: %d AI credits. This model costs up to %d.\n" +
+			"Buy a one-time pack, or continue if a discount applies.\n" +
+			"After payment, return to Godot and click Refresh.") % [_balance, int(_quote.maximum)]
+		dialog.get_ok_button().text = "Continue generation"
+		dialog.add_button("Buy AI credits", true, "buy")
+		dialog.custom_action.connect(func(action):
+			if action == "buy":
+				dialog.hide()
+				dialog.queue_free()
+				_set_busy(false)
+				_buy_credits()
+		)
 	_set_busy(true)
 	dialog.confirmed.connect(func():
 		dialog.queue_free()
@@ -418,7 +445,7 @@ func _start_job() -> void:
 	_status.text = "Contacting Cormak…"
 	var data := await _client.call_tool("generate_3d", _job)
 	if data.has("error"):
-		if data.error in ["quote_changed", "insufficient_credits", "invalid_request",
+		if data.error in ["quote_changed", "limit_reached", "insufficient_credits", "invalid_request",
 				"invalid_prompt", "invalid_quality", "images_required", "generation_limit_reached"]:
 			_clear_job()
 			_error(data)
@@ -713,8 +740,8 @@ func _error(data: Dictionary) -> void:
 			_status.text = "Session expired. Sign in again and check Recent models before generating."
 		"missing_permissions":
 			_status.text = "Allow all three requested permissions when connecting to Cormak."
-		"insufficient_credits":
-			_status.text = "Not enough AI credits. Use Upgrade / Buy Credits or choose a lower quality."
+		"limit_reached", "insufficient_credits":
+			_status.text = "Not enough AI credits. No charge. Select Upgrade / Buy Credits, then Refresh."
 		"quote_changed":
 			_status.text = "The price changed. Review the updated quote before generating."
 		"login_denied", "login_timed_out":
